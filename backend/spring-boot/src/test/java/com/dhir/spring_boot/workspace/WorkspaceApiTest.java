@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, properties={"workspace.runner.delay-ms=3600000",
@@ -17,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 class WorkspaceApiTest {
     @Value("${local.server.port}") int port;
     @Autowired WorkspaceRunner runner;
+    @Autowired JdbcClient db;
     @Autowired ObjectMapper json;
     HttpClient device() {
         return HttpClient.newBuilder().cookieHandler(new CookieManager(null,CookiePolicy.ACCEPT_ALL)).build();
@@ -57,5 +59,35 @@ class WorkspaceApiTest {
         assertEquals("FAILED",detail.at("/summary/state").asText());
         assertEquals(1,detail.path("updates").size());
         assertFalse(detail.path("error").asText().isBlank());
+    }
+
+    @Test void abandonedJobsReenterTheQueueOnlyUntilTheClaimLimit() throws Exception {
+        var device = device();
+        String name = "recovery-"+UUID.randomUUID();
+        String credentials = json.writeValueAsString(java.util.Map.of("username",name,"password","sample-recovery-password"));
+        assertEquals(201,call(device,"/account/register",credentials).statusCode());
+        for (int attempts : new int[]{1,3}) {
+            UUID id = UUID.randomUUID();
+            var submission = new WorkspaceTasks.Submission(id,"IMAGE",null,"example");
+            assertEquals(202,call(device,"/tasks",json.writeValueAsString(submission)).statusCode());
+            db.sql("UPDATE workspace_tasks SET state='RUNNING',updated_ms=0,claim_token=?,attempts=? WHERE owner_id=? AND id=?")
+                    .params(UUID.randomUUID().toString(),attempts,name,id.toString()).update();
+            runner.dispatch();
+            var detail = json.readTree(call(device,"/tasks/"+id,null).body());
+            assertEquals("FAILED",detail.at("/summary/state").asText());
+            var finalClaims = db.sql("SELECT attempts FROM workspace_tasks WHERE owner_id=? AND id=?")
+                    .params(name,id.toString()).query(Integer.class).single();
+            assertEquals(Math.min(3,attempts+1),finalClaims);
+            assertEquals(attempts==3,detail.path("error").asText().contains("interrupted repeatedly"));
+        }
+    }
+
+    @Test void browserPostsRequireTheWorkspaceHeader() throws Exception {
+        var device = device();
+        var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/workspace/account/register"))
+                .header("Content-Type","application/json")
+                .POST(BodyPublishers.ofString("{\"username\":\"unused-demo\",\"password\":\"sample-credential\"}")).build();
+        assertEquals(403,device.send(req,BodyHandlers.ofString()).statusCode());
+        assertEquals(401,call(device,"/account",null).statusCode());
     }
 }
