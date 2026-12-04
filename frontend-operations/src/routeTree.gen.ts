@@ -15,6 +15,7 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as ModelsRouteImport } from './routes/models'
 import { Route as MonitoringRouteImport } from './routes/monitoring'
 import { Route as RoutingRouteImport } from './routes/routing'
+import { Route as WorkspaceRouteImport } from './routes/workspace'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -46,6 +47,11 @@ const RoutingRoute = RoutingRouteImport.update({
   path: '/routing',
   getParentRoute: () => rootRouteImport,
 } as any)
+const WorkspaceRoute = WorkspaceRouteImport.update({
+  id: '/workspace',
+  path: '/workspace',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -54,6 +60,7 @@ export interface FileRoutesByFullPath {
   '/models': typeof ModelsRoute
   '/monitoring': typeof MonitoringRoute
   '/routing': typeof RoutingRoute
+  '/workspace': typeof WorkspaceRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -62,6 +69,7 @@ export interface FileRoutesByTo {
   '/models': typeof ModelsRoute
   '/monitoring': typeof MonitoringRoute
   '/routing': typeof RoutingRoute
+  '/workspace': typeof WorkspaceRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -71,13 +79,27 @@ export interface FileRoutesById {
   '/models': typeof ModelsRoute
   '/monitoring': typeof MonitoringRoute
   '/routing': typeof RoutingRoute
+  '/workspace': typeof WorkspaceRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/inference' | '/login' | '/models' | '/monitoring' | '/routing'
+    | '/'
+    | '/inference'
+    | '/login'
+    | '/models'
+    | '/monitoring'
+    | '/routing'
+    | '/workspace'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/inference' | '/login' | '/models' | '/monitoring' | '/routing'
+  to:
+    | '/'
+    | '/inference'
+    | '/login'
+    | '/models'
+    | '/monitoring'
+    | '/routing'
+    | '/workspace'
   id:
     | '__root__'
     | '/'
@@ -86,6 +108,7 @@ export interface FileRouteTypes {
     | '/models'
     | '/monitoring'
     | '/routing'
+    | '/workspace'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -95,6 +118,7 @@ export interface RootRouteChildren {
   ModelsRoute: typeof ModelsRoute
   MonitoringRoute: typeof MonitoringRoute
   RoutingRoute: typeof RoutingRoute
+  WorkspaceRoute: typeof WorkspaceRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -141,6 +165,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof RoutingRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/workspace': {
+      id: '/workspace'
+      path: '/workspace'
+      fullPath: '/workspace'
+      preLoaderRoute: typeof WorkspaceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -151,6 +182,7 @@ const rootRouteChildren: RootRouteChildren = {
   ModelsRoute: ModelsRoute,
   MonitoringRoute: MonitoringRoute,
   RoutingRoute: RoutingRoute,
+  WorkspaceRoute: WorkspaceRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

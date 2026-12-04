@@ -7,6 +7,7 @@ const NAV = [
   { to: "/", label: "Overview" },
   { to: "/models", label: "AI Models" },
   { to: "/inference", label: "Inference" },
+  { to: "/workspace", label: "My Tasks" },
   { to: "/routing", label: "Routing" },
   { to: "/monitoring", label: "Monitoring" },
   { to: "/login", label: "Account" },

@@ -173,3 +173,102 @@ export const api = {
     ),
 };
 
+
+/**
+ * My Tasks client for the saved-task API under /api/workspace/tasks (PR #20).
+ * Account calls (sign-in, sign-out) are the workspace*Account functions above.
+ * Calls send the session cookie (credentials: "include") and every POST carries
+ * X-Nexus-Workspace: 1, which the backend requires.
+ */
+
+export type TaskState = "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED";
+export interface TaskSummary { sequence: number; id: string; title: string; state: TaskState; createdMs: number; updatedMs: number }
+export interface TaskUpdate { id: string; question: string; answer: string; createdMs: number }
+export interface TaskDetail {
+  summary: TaskSummary;
+  capability: string;
+  task: string | null;
+  input: string;
+  result: InferenceResult | null;
+  error: string | null;
+  updates: TaskUpdate[];
+}
+
+export const PAGE_SIZE = 50;
+export const ACTIVE_STATES: readonly TaskState[] = ["QUEUED", "RUNNING"];
+export const isActive = (state: TaskState) => ACTIVE_STATES.includes(state);
+
+export class WorkspaceError extends Error {
+  constructor(message: string, public status?: number) {
+    super(message);
+  }
+}
+
+/** A v4 UUID. crypto.randomUUID only exists in secure contexts, and a phone on plain HTTP is not one. */
+export function newId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6]! & 0x0f) | 0x40;
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+const FRIENDLY: Record<number, string> = {
+  401: "Sign in to your workspace.",
+  403: "The request was refused. Reload the page and try again.",
+  404: "Task not found.",
+  409: "This ID was already used with different content.",
+  429: "You have too many active tasks. Wait for one to finish.",
+};
+
+async function call<T>(path: string, init?: RequestInit, base = API_BASE_URL): Promise<T> {
+  if (!base) throw new WorkspaceError("API not configured — set VITE_API_BASE_URL");
+  const post = init?.method === "POST";
+  let res: Response;
+  try {
+    res = await fetch(`${base}/api/workspace${path}`, {
+      ...init,
+      credentials: "include",
+      headers: { Accept: "application/json", ...(post ? { "Content-Type": "application/json", "X-Nexus-Workspace": "1" } : {}), ...init?.headers },
+      signal: init?.signal ?? AbortSignal.timeout(15000),
+    });
+  } catch {
+    throw new WorkspaceError("Could not reach the server. Check your connection and try again.");
+  }
+  const text = await res.text();
+  if (!res.ok) {
+    let message = "";
+    try { const m = (JSON.parse(text) as { message?: unknown }).message; if (typeof m === "string") message = m; } catch { /* not JSON */ }
+    throw new WorkspaceError(message || FRIENDLY[res.status] || `Request failed (${res.status}).`, res.status);
+  }
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+const body = (value: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(value) });
+
+function isSummary(s: unknown): s is TaskSummary {
+  const t = s as TaskSummary;
+  return !!t && typeof t.id === "string" && typeof t.sequence === "number" && typeof t.state === "string";
+}
+
+export const workspace = {
+  /** Same id + same payload returns the existing task, so a retry after a dropped connection is safe. */
+  submit: async (submission: { id: string; capability: Capability; input: string; task?: Task }) => {
+    const s = await call<TaskSummary>("/tasks", body(submission));
+    if (!isSummary(s)) throw new WorkspaceError("Malformed task response");
+    return s;
+  },
+  list: async (before?: number) => {
+    const list = await call<TaskSummary[]>(`/tasks${before === undefined ? "" : `?before=${before}`}`);
+    if (!Array.isArray(list) || !list.every(isSummary)) throw new WorkspaceError("Malformed task list");
+    return list;
+  },
+  detail: async (id: string) => {
+    const d = await call<TaskDetail>(`/tasks/${encodeURIComponent(id)}`);
+    if (!d || !isSummary(d.summary) || !Array.isArray(d.updates)) throw new WorkspaceError("Malformed task detail");
+    return d;
+  },
+  ask: (taskId: string, question: { id: string; question: string }) =>
+    call<TaskUpdate>(`/tasks/${encodeURIComponent(taskId)}/updates`, body(question)),
+};
