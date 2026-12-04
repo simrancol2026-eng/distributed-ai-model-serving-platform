@@ -52,7 +52,9 @@ class WorkspaceTasks {
     }
 
     private static boolean image(String capability, String task, String input) {
-        return capability.equals("IMAGE") || capability.equals("HEALTHCARE") || input.startsWith("data:image/")
+        String prefix = input.stripLeading();
+        return capability.equals("IMAGE") || capability.equals("HEALTHCARE") || prefix.startsWith("data:image/")
+                || prefix.startsWith("iVBORw0KGgo") || prefix.startsWith("/9j/")
                 || "image-classification".equals(task) || "chest-xray".equals(task);
     }
 
@@ -65,9 +67,11 @@ class WorkspaceTasks {
         String input = body.input();
         String task = body.task();
         if (body.id() == null || !CAPABILITIES.contains(capability) || input == null || input.isBlank()
-                || (task != null && task.length() > 64)) throw invalid("A task ID, valid capability and input are required.");
+                || input.indexOf(0) >= 0 || (task != null && (task.length() > 64 || task.indexOf(0) >= 0)))
+            throw invalid("A task ID, valid capability and input are required.");
         boolean isImage = image(capability, task, input);
-        if (input.length() > (isImage ? 7_000_000 : 10_000)) throw invalid("Input is too large.");
+        boolean acceptsImage = capability.equals("AUTO") || capability.equals("IMAGE") || capability.equals("HEALTHCARE");
+        if (input.length() > (isImage && acceptsImage ? 7_000_000 : 10_000)) throw invalid("Input is too large.");
         String id = body.id().toString();
         db.sql("SELECT username FROM workspace_accounts WHERE username=? FOR UPDATE").param(owner).query(String.class).single();
         var existing = db.sql("SELECT "+SUMMARY+",capability,task_hint,input_text FROM workspace_tasks WHERE owner_id=? AND id=?")
@@ -81,9 +85,10 @@ class WorkspaceTasks {
                 .param(owner).query(Long.class).single() >= 20)
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Wait for an active task to finish.");
         String title = isImage ? "Image upload" : input.strip().replaceAll("\\s+", " ");
+        int titleEnd = title.offsetByCodePoints(0, Math.min(90, title.codePointCount(0,title.length())));
         long now = System.currentTimeMillis();
         db.sql("INSERT INTO workspace_tasks(owner_id,id,capability,task_hint,input_text,title,state,created_ms,updated_ms) VALUES (?,?,?,?,?,?,'QUEUED',?,?)")
-                .params(owner,id,capability,task,input,title.substring(0,title.offsetByCodePoints(0,Math.min(90,title.codePointCount(0,title.length())))),now,now).update();
+                .params(owner,id,capability,task,input,title.substring(0,titleEnd),now,now).update();
         return db.sql("SELECT "+SUMMARY+" FROM workspace_tasks WHERE owner_id=? AND id=?")
                 .params(owner,id).query(WorkspaceTasks::summary).single();
     }
@@ -114,7 +119,8 @@ class WorkspaceTasks {
     @Transactional
     public Update ask(@PathVariable UUID id, @RequestBody Question body, HttpServletRequest req) {
         String owner = WorkspaceAccounts.owner(req);
-        if (body.id()==null || body.question()==null || body.question().isBlank() || body.question().length()>500)
+        if (body.id()==null || body.question()==null || body.question().isBlank() || body.question().length()>500
+                || body.question().indexOf(0)>=0)
             throw invalid("Provide a question up to 500 characters and its ID.");
         String question = body.question().strip();
         String answer = db.sql("SELECT state,result_json,error_message FROM workspace_tasks WHERE owner_id=? AND id=? FOR UPDATE")
