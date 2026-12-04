@@ -350,7 +350,7 @@ export function WorkspaceScreen({ selected, onSelect }: { selected?: string | un
         <button type="button" className="text-[12px] underline text-muted-foreground"
           onClick={() => { void logoutWorkspaceAccount().catch(() => undefined).finally(() => { onSelect(undefined); signedOut(); }); }}>Sign out</button>
       </div>
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
         <div className="space-y-4">
           <NewTask onCreated={(s) => { upsert(s); onSelect(s.id); }} onUnauthorized={signedOut} />
           <Panel title={`My tasks · ${tasks.length}${hasMore ? "+" : ""}`} right={<button type="button" className="micro underline" onClick={() => void refresh()}>Refresh</button>}>
