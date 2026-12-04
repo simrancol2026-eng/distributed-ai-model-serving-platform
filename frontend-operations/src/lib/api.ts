@@ -3,6 +3,8 @@
  * Base URL comes from VITE_API_BASE_URL; when unset no request is made and no URL is assumed.
  * TEXT, CODE and IMAGE share the inference endpoint.
  */
+import { z } from "zod";
+
 export const API_BASE_URL: string | undefined =
   (import.meta.env["VITE_API_BASE_URL"] as string | undefined)?.replace(/\/$/, "") || undefined;
 
@@ -22,6 +24,53 @@ export class ApiError extends Error {
 }
 
 export type Capability = "AUTO" | "TEXT" | "CODE" | "IMAGE" | "HEALTHCARE";
+export const workspaceRegistrationSchema = z.object({
+  username: z.string().min(3, "Username must be 3–64 characters.").max(64, "Username must be 3–64 characters.").regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "Username must start with a letter or digit and contain only letters, digits, dots, dashes, or underscores."),
+  password: z.string().min(12, "Password must be 12–256 characters.").max(256, "Password must be 12–256 characters."),
+});
+export const workspaceLoginSchema = z.object({
+  username: z.string().min(1, "Enter your username.").max(64, "Username must be at most 64 characters."),
+  password: z.string().min(1, "Enter your password.").max(256, "Password must be at most 256 characters."),
+});
+export type WorkspaceCredentials = z.infer<typeof workspaceRegistrationSchema>;
+export interface WorkspaceUser { username: string }
+const workspaceUserSchema = z.object({ username: z.string().min(1).max(64) });
+const WORKSPACE_ACCOUNT = "/api/workspace/account";
+
+async function workspaceRequest(path: string, method: "GET" | "POST", expectedStatus: number, credentials?: WorkspaceCredentials, base = API_BASE_URL): Promise<WorkspaceUser | null> {
+  if (!base) throw new ApiError("API not configured — set VITE_API_BASE_URL");
+  const response = await fetch(base + WORKSPACE_ACCOUNT + path, {
+    method,
+    credentials: "include",
+    headers: { Accept: "application/json", "X-Nexus-Workspace": "1", ...(credentials ? { "Content-Type": "application/json" } : {}) },
+    ...(credentials ? { body: JSON.stringify(credentials) } : {}),
+  });
+  if (method === "GET" && response.status === 401) return null;
+  const text = await response.text();
+  if (!response.ok) throw errorFromBody(response.status, response.statusText, text);
+  if (response.status !== expectedStatus) throw new ApiError(`Unexpected account response status: ${response.status}`, response.status);
+  if (expectedStatus === 204) return null;
+  try {
+    return workspaceUserSchema.parse(JSON.parse(text));
+  } catch {
+    throw new ApiError("Malformed account response — missing or invalid username");
+  }
+}
+
+export async function registerWorkspaceAccount(credentials: WorkspaceCredentials, base?: string): Promise<WorkspaceUser> {
+  const user = await workspaceRequest("/register", "POST", 201, workspaceRegistrationSchema.parse(credentials), base);
+  if (!user) throw new ApiError("Account response did not include a user");
+  return user;
+}
+export async function loginWorkspaceAccount(credentials: WorkspaceCredentials, base?: string): Promise<WorkspaceUser> {
+  const user = await workspaceRequest("/login", "POST", 200, workspaceLoginSchema.parse(credentials), base);
+  if (!user) throw new ApiError("Account response did not include a user");
+  return user;
+}
+export const getWorkspaceAccount = (base?: string): Promise<WorkspaceUser | null> => workspaceRequest("", "GET", 200, undefined, base);
+export async function logoutWorkspaceAccount(base?: string): Promise<void> {
+  await workspaceRequest("/logout", "POST", 204, undefined, base);
+}
 export type Task = "sentiment-analysis" | "code-language" | "image-classification" | "chest-xray";
 export interface WorkerView { endpoint: string; reachable: boolean; healthy: boolean; reportedCapability: string | null; model: string | null; revision: string | null; inFlight?: number }
 export interface Pool { capability: string; policy: string; workerCount: number; healthyCount: number; workers: WorkerView[] }

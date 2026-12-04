@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as InferenceRouteImport } from './routes/inference'
+import { Route as LoginRouteImport } from './routes/login'
 import { Route as ModelsRouteImport } from './routes/models'
 import { Route as MonitoringRouteImport } from './routes/monitoring'
 import { Route as RoutingRouteImport } from './routes/routing'
@@ -23,6 +24,11 @@ const IndexRoute = IndexRouteImport.update({
 const InferenceRoute = InferenceRouteImport.update({
   id: '/inference',
   path: '/inference',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LoginRoute = LoginRouteImport.update({
+  id: '/login',
+  path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ModelsRoute = ModelsRouteImport.update({
@@ -44,6 +50,7 @@ const RoutingRoute = RoutingRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/inference': typeof InferenceRoute
+  '/login': typeof LoginRoute
   '/models': typeof ModelsRoute
   '/monitoring': typeof MonitoringRoute
   '/routing': typeof RoutingRoute
@@ -51,6 +58,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/inference': typeof InferenceRoute
+  '/login': typeof LoginRoute
   '/models': typeof ModelsRoute
   '/monitoring': typeof MonitoringRoute
   '/routing': typeof RoutingRoute
@@ -59,21 +67,31 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/inference': typeof InferenceRoute
+  '/login': typeof LoginRoute
   '/models': typeof ModelsRoute
   '/monitoring': typeof MonitoringRoute
   '/routing': typeof RoutingRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/inference' | '/models' | '/monitoring' | '/routing'
+  fullPaths:
+    '/' | '/inference' | '/login' | '/models' | '/monitoring' | '/routing'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/inference' | '/models' | '/monitoring' | '/routing'
-  id: '__root__' | '/' | '/inference' | '/models' | '/monitoring' | '/routing'
+  to: '/' | '/inference' | '/login' | '/models' | '/monitoring' | '/routing'
+  id:
+    | '__root__'
+    | '/'
+    | '/inference'
+    | '/login'
+    | '/models'
+    | '/monitoring'
+    | '/routing'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   InferenceRoute: typeof InferenceRoute
+  LoginRoute: typeof LoginRoute
   ModelsRoute: typeof ModelsRoute
   MonitoringRoute: typeof MonitoringRoute
   RoutingRoute: typeof RoutingRoute
@@ -93,6 +111,13 @@ declare module '@tanstack/react-router' {
       path: '/inference'
       fullPath: '/inference'
       preLoaderRoute: typeof InferenceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/login': {
+      id: '/login'
+      path: '/login'
+      fullPath: '/login'
+      preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/models': {
@@ -122,6 +147,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   InferenceRoute: InferenceRoute,
+  LoginRoute: LoginRoute,
   ModelsRoute: ModelsRoute,
   MonitoringRoute: MonitoringRoute,
   RoutingRoute: RoutingRoute,

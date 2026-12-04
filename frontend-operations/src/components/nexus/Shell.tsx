@@ -9,6 +9,7 @@ const NAV = [
   { to: "/inference", label: "Inference" },
   { to: "/routing", label: "Routing" },
   { to: "/monitoring", label: "Monitoring" },
+  { to: "/login", label: "Account" },
 ] as const;
 
 function Logo() {
