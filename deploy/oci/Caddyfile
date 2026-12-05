@@ -1,3 +1,7 @@
+{
+	default_sni {$NEXUS_PUBLIC_IP}
+}
+
 https://{$NEXUS_PUBLIC_IP} {
 	tls {
 		issuer acme {
