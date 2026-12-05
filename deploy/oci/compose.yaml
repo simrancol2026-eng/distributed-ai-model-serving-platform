@@ -1,0 +1,126 @@
+x-worker-environment: &worker-environment
+  HF_HOME: /var/lib/nexus/model-cache
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+
+x-worker: &worker
+  image: nexus-ai-worker:oci
+  build:
+    context: ../../model-workers/model-a
+    dockerfile: ../../deploy/oci/worker.Dockerfile
+  restart: unless-stopped
+  volumes:
+    - model_cache:/var/lib/nexus/model-cache
+    - xray_cache:/var/lib/nexus/.torchxrayvision/models_data
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2).close()"]
+    interval: 15s
+    timeout: 4s
+    retries: 12
+    start_period: 180s
+
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: nexus
+      POSTGRES_USER: nexus
+      POSTGRES_PASSWORD: ${NEXUS_DB_PASSWORD:?Set NEXUS_DB_PASSWORD in .env}
+    restart: unless-stopped
+    volumes:
+      - db_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nexus -d nexus"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  text:
+    <<: *worker
+    environment:
+      <<: *worker-environment
+      WORKER_TASK: text
+      WORKER_ID: cloud-text
+      MODEL_REVISION: "714eb0fa89d2f80546fda750413ed43d93601a13"
+
+  image:
+    <<: *worker
+    environment:
+      <<: *worker-environment
+      WORKER_TASK: image
+      WORKER_ID: cloud-image
+      MODEL_REVISION: "3f49326eb077187dfe1c2a2bb15fbd74e6ab91e3"
+
+  code:
+    <<: *worker
+    environment:
+      <<: *worker-environment
+      WORKER_TASK: code
+      WORKER_ID: cloud-code
+      MODEL_REVISION: "67e92a99a7979ff21a168fb147fcc464bfd2f82c"
+
+  healthcare:
+    <<: *worker
+    environment:
+      <<: *worker-environment
+      WORKER_TASK: healthcare
+      WORKER_ID: cloud-xray
+      MODEL_REVISION: "d1e31c20f2b043ce6d3c304af3b88fc2000ced9f"
+
+  api:
+    build:
+      context: ../../backend/spring-boot
+      dockerfile: ../../deploy/oci/api.Dockerfile
+    restart: unless-stopped
+    environment:
+      PLATFORM_DB_URL: jdbc:postgresql://db:5432/nexus
+      PLATFORM_DB_USER: nexus
+      PLATFORM_DB_PASSWORD: ${NEXUS_DB_PASSWORD:?Set NEXUS_DB_PASSWORD in .env}
+      PLATFORM_WORKER_URLS: http://text:8001
+      PLATFORM_IMAGE_WORKER_URLS: http://image:8001
+      PLATFORM_CODE_WORKER_URLS: http://code:8001
+      PLATFORM_HEALTHCARE_WORKER_URLS: http://healthcare:8001
+      PLATFORM_CORS_ORIGINS: https://${NEXUS_PUBLIC_IP:?Set NEXUS_PUBLIC_IP in .env}
+      SERVER_SERVLET_SESSION_COOKIE_SECURE: "true"
+      SERVER_SERVLET_SESSION_COOKIE_HTTP_ONLY: "true"
+      SERVER_FORWARD_HEADERS_STRATEGY: framework
+    depends_on:
+      db: {condition: service_healthy}
+      text: {condition: service_healthy}
+      image: {condition: service_healthy}
+      code: {condition: service_healthy}
+      healthcare: {condition: service_healthy}
+
+  gateway:
+    image: node:24-alpine
+    restart: unless-stopped
+    user: node
+    environment:
+      NEXUS_ORIGIN: https://${NEXUS_PUBLIC_IP:?Set NEXUS_PUBLIC_IP in .env}
+    command: ["node", "/app/gateway.mjs"]
+    volumes:
+      - ./gateway.mjs:/app/gateway.mjs:ro
+    depends_on:
+      - api
+
+  tls:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      NEXUS_PUBLIC_IP: ${NEXUS_PUBLIC_IP:?Set NEXUS_PUBLIC_IP in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - gateway
+
+volumes:
+  db_data:
+  model_cache:
+  xray_cache:
+  caddy_data:
+  caddy_config:

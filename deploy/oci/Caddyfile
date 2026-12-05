@@ -1,0 +1,11 @@
+https://{$NEXUS_PUBLIC_IP} {
+	tls {
+		issuer acme {
+			profile shortlived
+		}
+	}
+
+	reverse_proxy gateway:8080 {
+		header_up X-Nexus-Client-IP {http.request.remote.host}
+	}
+}
