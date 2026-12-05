@@ -5,8 +5,9 @@
  */
 import { z } from "zod";
 
-export const API_BASE_URL: string | undefined =
-  (import.meta.env["VITE_API_BASE_URL"] as string | undefined)?.replace(/\/$/, "") || undefined;
+const configuredBase = import.meta.env["VITE_API_BASE_URL"] as string | undefined;
+export const API_BASE_URL = configuredBase === "/" ? "/" : configuredBase?.replace(/\/$/, "") || undefined;
+const apiUrl = (base: string, path: string) => (base === "/" ? "" : base) + path;
 
 export const isApiConfigured = () => Boolean(API_BASE_URL);
 
@@ -39,7 +40,7 @@ const WORKSPACE_ACCOUNT = "/api/workspace/account";
 
 async function workspaceRequest(path: string, method: "GET" | "POST", expectedStatus: number, credentials?: WorkspaceCredentials, base = API_BASE_URL): Promise<WorkspaceUser | null> {
   if (!base) throw new ApiError("API not configured — set VITE_API_BASE_URL");
-  const response = await fetch(base + WORKSPACE_ACCOUNT + path, {
+  const response = await fetch(apiUrl(base, WORKSPACE_ACCOUNT + path), {
     method,
     credentials: "include",
     headers: { Accept: "application/json", "X-Nexus-Workspace": "1", ...(credentials ? { "Content-Type": "application/json" } : {}) },
@@ -129,7 +130,7 @@ export function errorFromBody(status: number, statusText: string, body: string):
 
 async function send(path: string, init?: RequestInit, base = API_BASE_URL): Promise<string> {
   if (!base) throw new ApiError("API not configured — set VITE_API_BASE_URL");
-  const res = await fetch(base + path, { ...init, signal: init?.signal ?? AbortSignal.timeout(path === ENDPOINTS.inference ? 60000 : 15000) });
+  const res = await fetch(apiUrl(base, path), { ...init, signal: init?.signal ?? AbortSignal.timeout(path === ENDPOINTS.inference ? 60000 : 15000) });
   const text = await res.text();
   if (!res.ok) throw errorFromBody(res.status, res.statusText, text);
   return text;
@@ -227,7 +228,7 @@ async function call<T>(path: string, init?: RequestInit, base = API_BASE_URL): P
   const post = init?.method === "POST";
   let res: Response;
   try {
-    res = await fetch(`${base}/api/workspace${path}`, {
+    res = await fetch(apiUrl(base, "/api/workspace" + path), {
       ...init,
       credentials: "include",
       headers: { Accept: "application/json", ...(post ? { "Content-Type": "application/json", "X-Nexus-Workspace": "1" } : {}), ...init?.headers },

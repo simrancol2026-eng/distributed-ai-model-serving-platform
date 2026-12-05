@@ -304,9 +304,21 @@ export function WorkspaceScreen({ selected, onSelect }: { selected?: string | un
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
-  const signedOut = useCallback(() => { setAccount(null); setTasks([]); }, []);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const session = useRef(0);
+  const signedOut = useCallback((generation: number) => {
+    if (generation !== session.current) return;
+    session.current++;
+    setAccount(null);
+    setTasks([]);
+    setHasMore(false);
+    setListError(null);
+    setSignOutError(null);
+    setSigningOut(false);
+  }, []);
   const handle = useCallback((e: unknown, set: (m: string) => void) => {
-    if (e instanceof WorkspaceError && e.status === 401) signedOut(); else set((e as Error).message);
+    if (e instanceof WorkspaceError && e.status === 401) signedOut(session.current); else set((e as Error).message);
   }, [signedOut]);
 
   useEffect(() => {
@@ -316,8 +328,10 @@ export function WorkspaceScreen({ selected, onSelect }: { selected?: string | un
 
   /** Refresh the newest page and keep any older pages already loaded. */
   const refresh = useCallback(async () => {
+    const generation = session.current;
     try {
       const page = await workspace.list();
+      if (generation !== session.current) return;
       setListError(null);
       setTasks(old => {
         const fresh = new Map(page.map(t => [t.id, t]));
@@ -325,20 +339,42 @@ export function WorkspaceScreen({ selected, onSelect }: { selected?: string | un
         return [...page, ...old.filter(t => !fresh.has(t.id) && t.sequence < oldest)];
       });
       setHasMore(h => h || page.length === PAGE_SIZE);
-    } catch (e) { handle(e, setListError); }
+    } catch (e) { if (generation === session.current) handle(e, setListError); }
   }, [handle]);
   const loadOlder = async () => {
+    const generation = session.current;
     const last = tasks.at(-1);
     if (!last) return;
     try {
       const page = await workspace.list(last.sequence);
+      if (generation !== session.current) return;
       setTasks(old => [...old, ...page.filter(t => !old.some(o => o.id === t.id))]);
       setHasMore(page.length === PAGE_SIZE);
-    } catch (e) { handle(e, setListError); }
+    } catch (e) { if (generation === session.current) handle(e, setListError); }
   };
   useEffect(() => { if (account) void refresh(); }, [account, refresh]);
   usePoll(() => void refresh(), !!account && tasks.some(t => isActive(t.state)));
-  const upsert = useCallback((s: TaskSummary) => setTasks(old => [s, ...old.filter(t => t.id !== s.id)].sort((a, b) => b.sequence - a.sequence)), []);
+  const generation = session.current;
+  const unauthorized = useCallback(() => signedOut(generation), [generation, signedOut]);
+  const upsert = useCallback((s: TaskSummary) => {
+    if (generation === session.current)
+      setTasks(old => [s, ...old.filter(t => t.id !== s.id)].sort((a, b) => b.sequence - a.sequence));
+  }, [generation]);
+  async function signOut() {
+    setSigningOut(true);
+    setSignOutError(null);
+    try {
+      await logoutWorkspaceAccount();
+      if (generation === session.current) {
+        onSelect(undefined);
+        signedOut(generation);
+      }
+    } catch (cause) {
+      if (generation === session.current) setSignOutError((cause as Error).message);
+    } finally {
+      if (generation === session.current) setSigningOut(false);
+    }
+  }
 
   if (error) return <Panel><p className="text-sm text-destructive">{error}</p></Panel>;
   if (account === undefined) return <Panel><p className="text-sm text-muted-foreground">Checking your workspace…</p></Panel>;
@@ -348,11 +384,12 @@ export function WorkspaceScreen({ selected, onSelect }: { selected?: string | un
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
         <span className="text-muted-foreground">Signed in as <strong className="text-foreground">{account}</strong>. Tasks keep running after you close this page.</span>
         <button type="button" className="text-[12px] underline text-muted-foreground"
-          onClick={() => { void logoutWorkspaceAccount().catch(() => undefined).finally(() => { onSelect(undefined); signedOut(); }); }}>Sign out</button>
+          onClick={() => void signOut()} disabled={signingOut}>Sign out</button>
       </div>
+      {signOutError && <p role="alert" className="text-sm text-destructive">{signOutError}</p>}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
         <div className="space-y-4">
-          <NewTask onCreated={(s) => { upsert(s); onSelect(s.id); }} onUnauthorized={signedOut} />
+          <NewTask key={generation} onCreated={(s) => { if (generation === session.current) { upsert(s); onSelect(s.id); } }} onUnauthorized={unauthorized} />
           <Panel title={`My tasks · ${tasks.length}${hasMore ? "+" : ""}`} right={<button type="button" className="micro underline" onClick={() => void refresh()}>Refresh</button>}>
             {listError && <p role="alert" className="mb-2 text-sm text-destructive">{listError}</p>}
             {tasks.length === 0 ? <p className="text-sm text-muted-foreground">No saved tasks yet.</p> : (
@@ -372,7 +409,7 @@ export function WorkspaceScreen({ selected, onSelect }: { selected?: string | un
           </Panel>
         </div>
         {selected
-          ? <TaskView key={selected} id={selected} onSummary={upsert} onUnauthorized={signedOut} onClose={() => onSelect(undefined)} />
+          ? <TaskView key={generation + ":" + selected} id={selected} onSummary={upsert} onUnauthorized={unauthorized} onClose={() => onSelect(undefined)} />
           : <Panel title="Task"><p className="text-sm text-muted-foreground">Choose a task to see its result, or start a new one.</p></Panel>}
       </div>
     </div>

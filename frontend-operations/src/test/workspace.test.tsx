@@ -98,6 +98,35 @@ describe("workspace API client", () => {
 });
 
 describe("My Tasks screen", () => {
+  it("drops a task-list response from before an account switch", async () => {
+    let finishOldList: (response: Response) => void = () => {};
+    let username = "first-account";
+    let requestedOldList = false;
+    backend({
+      "GET /account": () => json(200, { username }),
+      "POST /account/logout": () => new Response(null, { status: 204 }),
+      "POST /account/login": (init) => {
+        username = sent(init).username;
+        return json(200, { username });
+      },
+      "GET /tasks": () => {
+        if (username !== "first-account") return json(200, []);
+        requestedOldList = true;
+        return new Promise(resolve => { finishOldList = resolve; });
+      },
+    });
+    render(<WorkspaceScreen onSelect={() => {}} />);
+    await waitFor(() => expect(requestedOldList).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    fireEvent.change(await screen.findByLabelText("Username"), { target: { value: "second-account" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse battery" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("second-account")).toBeInTheDocument();
+    await act(async () => finishOldList(json(200, [summary({ title: "First account private task" })])));
+    expect(screen.queryByText("First account private task")).toBeNull();
+    expect(screen.getByText("No saved tasks yet.")).toBeInTheDocument();
+  });
+
   it("shows sign-in when signed out, then the saved tasks after signing in", async () => {
     let signedIn = false;
     backend({
