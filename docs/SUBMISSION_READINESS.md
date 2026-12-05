@@ -19,8 +19,8 @@ is separate from the working X-ray demo and is not a deployed capability.
 
 ## Deployment decisions and gates
 
-The backend has no application authentication in this baseline. CORS is a browser
-policy, not authentication. A production frontend build does not secure the API.
+The workspace requires an account for private tasks. The operations dashboard,
+model registry and immediate inference API still rely on the access gateway.
 
 Use one HTTPS origin behind an authenticated gateway/reverse proxy. Route
 `/api/*` to Spring Boot and other paths to the tested frontend runtime. Protect
@@ -38,10 +38,10 @@ Dhir before configuring its credentials or domain.
 | PostgreSQL | Private 5432; allow backend only; dedicated database role, no public superuser connection |
 | Secrets | Deployment secret store/environment; never `VITE_*`, repository, screenshots, or saved command history |
 
-Set `PLATFORM_CORS_ORIGINS` to the exact HTTPS frontend origin if cross-origin
-access is used. The current browser client does not opt into cross-origin cookie
-credentials, so a separate cookie-authenticated API origin needs additional
-implementation and tests; same-origin gateway routing avoids that mismatch.
+Set `PLATFORM_CORS_ORIGINS` to the exact frontend origin. The workspace sends
+session cookies with its requests. In production serve both the UI and API on
+the same HTTPS origin and set `SERVER_SERVLET_SESSION_COOKIE_SECURE=true`.
+Apply rate limits to account creation, sign-in and task submission at the gateway.
 Use hostnames reachable by the deployed backend for worker URLs. A deployed
 browser cannot reach the user's `localhost:8080`.
 
@@ -64,6 +64,25 @@ the earlier `vite preview` missing-server-entry error; run `npm run build` and
 insufficient, and local HTTP checks do not prove a secure hosted deployment.
 
 ## Two-machine demo setup
+
+### Checking a task from a second device
+
+Open the hosted dashboard, create a workspace account and submit a task from
+My Tasks. Close the laptop browser. On a phone, open the same hosted URL, sign
+in with that username and open the task. Its detail shows the original text or
+an image descriptor, the model result or failure, and saved status questions.
+Private submissions store the input and result in PostgreSQL. Use non-sensitive
+sample inputs for the capstone demo.
+
+The Spring service and workers need to stay available for jobs to run. The
+database volume must survive service restarts. Queued tasks resume after a
+restart. An interrupted running task becomes eligible after ten minutes and can
+be claimed up to three times. A process failure after dispatch can repeat an
+inference. The task keeps one recorded outcome. For a single Spring replica,
+sign in again after an API restart. Multiple replicas require sticky or shared
+sessions. Record a phone-on-cellular check separately from a local browser test.
+
+### Running the workers on two laptops
 
 Use two distinct computers. Laptop A runs Spring Boot, PostgreSQL, the dashboard,
 and text worker A. Laptop B runs text worker B. See also [MULTI_MACHINE_DEMO.md](MULTI_MACHINE_DEMO.md).

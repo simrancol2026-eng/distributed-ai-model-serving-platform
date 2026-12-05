@@ -22,7 +22,7 @@ try {
   }
   assert.match(output, /Listening on:/, `Server did not start: ${output}`);
   const assets = new Set();
-  for (const route of ['/', '/inference', '/models', '/monitoring', '/routing']) {
+  for (const route of ['/', '/inference', '/workspace', '/models', '/monitoring', '/routing']) {
     const response = await fetch(base + route, { signal: AbortSignal.timeout(10000) });
     assert.equal(response.status, 200, route);
     assert.match(response.headers.get('content-type') || '', /text\/html/);

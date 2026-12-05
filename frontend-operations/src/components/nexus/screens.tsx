@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
-import { api, ENDPOINTS, isApiConfigured, type Capability, type Task, type InferenceResult, type Capabilities, type TrackedRequest, type RoutingEvidence, type WorkerView, ApiError } from "@/lib/api";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { api, ENDPOINTS, isApiConfigured, type Capability, type Task, type InferenceResult, type Capabilities, type TrackedRequest, type RoutingEvidence, type WorkerView, ApiError,
+  workspace, newId, isActive, PAGE_SIZE, WorkspaceError, getWorkspaceAccount, logoutWorkspaceAccount, type TaskDetail, type TaskSummary, type TaskState } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Metric, Panel, Status, Tabs } from "./ui";
+import { WorkspaceAccount } from "./WorkspaceAccount";
 
 export function workerState(w: WorkerView, capability: string) {
   if (!w.reachable) return "Unreachable";
@@ -259,3 +261,301 @@ export function InferenceScreen() {
   );
 }
 
+
+/* ---------- My Tasks: saved tasks that survive closing the browser (/api/workspace) ---------- */
+
+const POLL_MS = 4000;
+const STATE_LABEL: Record<TaskState, string> = { QUEUED: "Queued", RUNNING: "Running", SUCCEEDED: "Done", FAILED: "Failed" };
+const STATE_TONE: Record<TaskState, "ok" | "idle" | "off"> = { QUEUED: "idle", RUNNING: "idle", SUCCEEDED: "ok", FAILED: "off" };
+const when = (ms: number) => new Date(ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const STATUS_QUESTIONS = ["What's the status of this task?", "Is my result ready?"];
+
+/** Run fn now and every POLL_MS while active and the page is visible; rerun when the page becomes visible again. */
+function usePoll(fn: () => void, active: boolean) {
+  const ref = useRef(fn);
+  ref.current = fn;
+  useEffect(() => {
+    if (!active) return;
+    const tick = () => { if (document.visibilityState === "visible") ref.current(); };
+    const id = setInterval(tick, POLL_MS);
+    document.addEventListener("visibilitychange", tick);
+    return () => { clearInterval(id); document.removeEventListener("visibilitychange", tick); };
+  }, [active]);
+}
+
+function readImage(file: File): Promise<string> {
+  if (!["image/png", "image/jpeg"].includes(file.type)) return Promise.reject(new Error("Choose a PNG or JPEG image."));
+  if (file.size > 5_000_000) return Promise.reject(new Error("Image must be no larger than 5 MB."));
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("Image could not be read."));
+    reader.readAsDataURL(file);
+  });
+}
+
+function TaskBadge({ state }: { state: TaskState }) {
+  return <Status tone={STATE_TONE[state]}>{STATE_LABEL[state] ?? state}</Status>;
+}
+
+export function WorkspaceScreen({ selected, onSelect }: { selected?: string | undefined; onSelect: (id?: string) => void }) {
+  const [account, setAccount] = useState<string | null | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  const [tasks, setTasks] = useState<TaskSummary[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [listError, setListError] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const session = useRef(0);
+  const signedOut = useCallback((generation: number) => {
+    if (generation !== session.current) return;
+    session.current++;
+    setAccount(null);
+    setTasks([]);
+    setHasMore(false);
+    setListError(null);
+    setSignOutError(null);
+    setSigningOut(false);
+  }, []);
+  const handle = useCallback((e: unknown, set: (m: string) => void) => {
+    if (e instanceof WorkspaceError && e.status === 401) signedOut(session.current); else set((e as Error).message);
+  }, [signedOut]);
+
+  useEffect(() => {
+    if (!isApiConfigured()) { setError("Not connected — set VITE_API_BASE_URL to use My Tasks."); return; }
+    getWorkspaceAccount().then(user => setAccount(user?.username ?? null), (e) => handle(e, setError));
+  }, [handle]);
+
+  /** Refresh the newest page and keep any older pages already loaded. */
+  const refresh = useCallback(async () => {
+    const generation = session.current;
+    try {
+      const page = await workspace.list();
+      if (generation !== session.current) return;
+      setListError(null);
+      setTasks(old => {
+        const fresh = new Map(page.map(t => [t.id, t]));
+        const oldest = page.at(-1)?.sequence ?? Infinity;
+        return [...page, ...old.filter(t => !fresh.has(t.id) && t.sequence < oldest)];
+      });
+      setHasMore(h => h || page.length === PAGE_SIZE);
+    } catch (e) { if (generation === session.current) handle(e, setListError); }
+  }, [handle]);
+  const loadOlder = async () => {
+    const generation = session.current;
+    const last = tasks.at(-1);
+    if (!last) return;
+    try {
+      const page = await workspace.list(last.sequence);
+      if (generation !== session.current) return;
+      setTasks(old => [...old, ...page.filter(t => !old.some(o => o.id === t.id))]);
+      setHasMore(page.length === PAGE_SIZE);
+    } catch (e) { if (generation === session.current) handle(e, setListError); }
+  };
+  useEffect(() => { if (account) void refresh(); }, [account, refresh]);
+  usePoll(() => void refresh(), !!account && tasks.some(t => isActive(t.state)));
+  const generation = session.current;
+  const unauthorized = useCallback(() => signedOut(generation), [generation, signedOut]);
+  const upsert = useCallback((s: TaskSummary) => {
+    if (generation === session.current)
+      setTasks(old => [s, ...old.filter(t => t.id !== s.id)].sort((a, b) => b.sequence - a.sequence));
+  }, [generation]);
+  async function signOut() {
+    setSigningOut(true);
+    setSignOutError(null);
+    try {
+      await logoutWorkspaceAccount();
+      if (generation === session.current) {
+        onSelect(undefined);
+        signedOut(generation);
+      }
+    } catch (cause) {
+      if (generation === session.current) setSignOutError((cause as Error).message);
+    } finally {
+      if (generation === session.current) setSigningOut(false);
+    }
+  }
+
+  if (error) return <Panel><p className="text-sm text-destructive">{error}</p></Panel>;
+  if (account === undefined) return <Panel><p className="text-sm text-muted-foreground">Checking your workspace…</p></Panel>;
+  if (account === null) return <div className="flex justify-center"><WorkspaceAccount onAuthenticated={setAccount} /></div>;
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <span className="text-muted-foreground">Signed in as <strong className="text-foreground">{account}</strong>. Tasks keep running after you close this page.</span>
+        <button type="button" className="text-[12px] underline text-muted-foreground"
+          onClick={() => void signOut()} disabled={signingOut}>Sign out</button>
+      </div>
+      {signOutError && <p role="alert" className="text-sm text-destructive">{signOutError}</p>}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+        <div className="space-y-4">
+          <NewTask key={generation} onCreated={(s) => { if (generation === session.current) { upsert(s); onSelect(s.id); } }} onUnauthorized={unauthorized} />
+          <Panel title={`My tasks · ${tasks.length}${hasMore ? "+" : ""}`} right={<button type="button" className="micro underline" onClick={() => void refresh()}>Refresh</button>}>
+            {listError && <p role="alert" className="mb-2 text-sm text-destructive">{listError}</p>}
+            {tasks.length === 0 ? <p className="text-sm text-muted-foreground">No saved tasks yet.</p> : (
+              <ul className="divide-y hairline" aria-label="My tasks">
+                {tasks.map(t => (
+                  <li key={t.id}>
+                    <button type="button" onClick={() => onSelect(t.id)} aria-current={t.id === selected ? "true" : undefined}
+                      className={cn("flex w-full items-start justify-between gap-3 py-2 text-left", t.id === selected && "text-leaf")}>
+                      <span className="min-w-0"><span className="block truncate text-sm">{t.title}</span><span className="micro">{when(t.createdMs)}</span></span>
+                      <TaskBadge state={t.state} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {hasMore && <button type="button" className="mt-3 text-[12px] underline" onClick={() => void loadOlder()}>Load older tasks</button>}
+          </Panel>
+        </div>
+        {selected
+          ? <TaskView key={generation + ":" + selected} id={selected} onSummary={upsert} onUnauthorized={unauthorized} onClose={() => onSelect(undefined)} />
+          : <Panel title="Task"><p className="text-sm text-muted-foreground">Choose a task to see its result, or start a new one.</p></Panel>}
+      </div>
+    </div>
+  );
+}
+
+function NewTask({ onCreated, onUnauthorized }: { onCreated: (s: TaskSummary) => void; onUnauthorized: () => void }) {
+  const [capability, setCapability] = useState<Capability>("AUTO");
+  const [task, setTask] = useState<Task | "">("");
+  const [input, setInput] = useState("");
+  const [draftId, setDraftId] = useState(newId);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const medical = capability === "HEALTHCARE" || (capability === "AUTO" && task === "chest-xray");
+  const imageInput = capability === "IMAGE" || medical || input.startsWith("data:image/");
+  const limit = imageInput ? 7_000_000 : 10_000;
+  // A new ID whenever the payload changes; an unchanged retry reuses the ID, so a lost response never creates a duplicate.
+  const edit = (f: () => void) => { f(); setDraftId(newId()); setError(null); };
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true); setError(null);
+    try {
+      const sentTask = capability === "AUTO" ? (task || undefined) : medical ? "chest-xray" : undefined;
+      const s = await workspace.submit({ id: draftId, capability, input, ...(sentTask ? { task: sentTask } : {}) });
+      setInput(""); setDraftId(newId());
+      onCreated(s);
+    } catch (err) {
+      if (err instanceof WorkspaceError && err.status === 401) onUnauthorized(); else setError((err as Error).message);
+    } finally { setBusy(false); }
+  };
+  return (
+    <Panel title="New task">
+      <form onSubmit={submit}>
+        <div className="mb-3 flex flex-wrap gap-2">
+          {CAPS.map((c) => (
+            <button key={c.id} type="button" disabled={busy} aria-pressed={capability === c.id}
+              onClick={() => edit(() => { setCapability(c.id); setInput(""); })}
+              className={cn("rounded-[3px] border px-2 py-0.5 text-[12px]", capability === c.id ? "border-leaf/60 text-leaf" : "hairline text-muted-foreground")}>{c.label}</button>
+          ))}
+        </div>
+        {capability === "AUTO" && <label className="mb-3 block text-sm">Task
+          <select aria-label="Task type" value={task} disabled={busy} onChange={e => edit(() => setTask(e.target.value as Task | ""))} className="ml-3 rounded border hairline bg-background p-2">
+            <option value="">Detect text, code or image</option>
+            <option value="sentiment-analysis">Text sentiment</option>
+            <option value="code-language">Code language</option>
+            <option value="image-classification">General image classification</option>
+            <option value="chest-xray">Healthcare · chest X-ray</option>
+          </select>
+        </label>}
+        {medical && <p className="mb-3 text-sm text-muted-foreground">Research demonstration only, not a diagnosis. Upload a frontal chest X-ray without personal identifiers.</p>}
+        {["AUTO", "IMAGE", "HEALTHCARE"].includes(capability) && <label className="mb-3 block text-sm">
+          {medical ? "Upload chest X-ray" : "Upload image"} (PNG/JPEG, up to 5 MB)
+          <input className="mt-2 block w-full" aria-label="Upload task image" type="file" accept="image/png,image/jpeg" disabled={busy}
+            onChange={e => { const f = e.target.files?.[0]; e.target.value = ""; if (f) readImage(f).then(d => edit(() => setInput(d)), err => setError((err as Error).message)); }} />
+        </label>}
+        {input.startsWith("data:image/")
+          ? <div className="flex items-center justify-between rounded border hairline p-2 text-sm"><span>Image ready ({Math.round(input.length / 1024)} KB encoded)</span>
+              <button type="button" className="text-[12px] underline" onClick={() => edit(() => setInput(""))}>Remove</button></div>
+          : <textarea aria-label="Task input" rows={4} value={input} disabled={busy} onChange={e => edit(() => setInput(e.target.value))}
+              placeholder={capability === "CODE" ? "Paste a code snippet" : imageInput ? "Upload an image" : "Enter text, code or upload an image"}
+              className="w-full resize-none rounded-[4px] border hairline bg-transparent p-3 text-[14px] outline-none focus:border-foreground/30" />}
+        {input.length > limit && <p className="mt-2 text-sm text-destructive">Input is too long ({input.length.toLocaleString()} of {limit.toLocaleString()} characters).</p>}
+        {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
+        <div className="mt-3 flex justify-end">
+          <button type="submit" disabled={busy || !input.trim() || input.length > limit}
+            className="rounded-[3px] border border-leaf/60 px-4 py-1.5 text-[13px] text-leaf hover:bg-leaf hover:text-primary-foreground disabled:opacity-40">
+            {busy ? "Saving…" : "Save and run"}
+          </button>
+        </div>
+      </form>
+    </Panel>
+  );
+}
+
+function TaskView({ id, onSummary, onUnauthorized, onClose }: { id: string; onSummary: (s: TaskSummary) => void; onUnauthorized: () => void; onClose: () => void }) {
+  const [detail, setDetail] = useState<TaskDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [question, setQuestion] = useState("");
+  const [questionId, setQuestionId] = useState(newId);
+  const [asking, setAsking] = useState(false);
+  const [askError, setAskError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      const d = await workspace.detail(id);
+      setDetail(d); setError(null); onSummary(d.summary);
+    } catch (e) {
+      if (e instanceof WorkspaceError && e.status === 401) onUnauthorized(); else setError((e as Error).message);
+    }
+  }, [id, onSummary, onUnauthorized]);
+  useEffect(() => { void load(); }, [load]);
+  usePoll(() => void load(), !!detail && isActive(detail.summary.state));
+  const ask = async (text: string, qid: string) => {
+    setAsking(true); setAskError(null);
+    try {
+      const u = await workspace.ask(id, { id: qid, question: text });
+      setDetail(d => d && { ...d, updates: [...d.updates.filter(x => x.id !== u.id), u] });
+      setQuestion(""); setQuestionId(newId());
+    } catch (e) {
+      if (e instanceof WorkspaceError && e.status === 401) onUnauthorized(); else setAskError((e as Error).message);
+    } finally { setAsking(false); }
+  };
+  const closeButton = <button type="button" className="micro underline" onClick={onClose}>Close</button>;
+  if (!detail) return <Panel title="Task" right={closeButton}>{error ? <p role="alert" className="text-sm text-destructive">{error}</p> : <p className="text-sm text-muted-foreground">Loading task…</p>}</Panel>;
+  const { summary, result } = detail;
+  return (
+    <Panel title="Task" right={closeButton}>
+      <div className="space-y-4">
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg break-words">{summary.title}</h2><TaskBadge state={summary.state} /></div>
+          <p className="micro mt-1">Started {when(summary.createdMs)} · updated {when(summary.updatedMs)} · {detail.capability}{detail.task ? ` · ${detail.task}` : ""}</p>
+          {error && <p role="alert" className="mt-1 text-[12px] text-destructive">Could not refresh: {error}</p>}
+        </div>
+        {detail.input !== summary.title && <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border hairline p-2 text-[12px]">{detail.input}</pre>}
+        {isActive(summary.state) && <p className="text-sm text-muted-foreground">{summary.state === "QUEUED" ? "Waiting for a worker." : "A worker is running this task."} You can close this page and come back later, from this or another device.</p>}
+        {summary.state === "FAILED" && <p role="alert" className="text-sm text-destructive">{detail.error || "The task failed."}</p>}
+        {result && <div className="space-y-3 border-t hairline pt-3">
+          <HealthcareNotice result={result} />
+          <div><div className="num text-4xl break-words">{result.prediction.label}</div>
+            <div className="micro mt-2">score {result.prediction.score.toFixed(3)}{typeof result.totalLatencyMs === "number" ? ` · ${result.totalLatencyMs}ms` : ""}</div></div>
+          {result.topK && <ul className="text-sm">{result.topK.map(p => <li key={p.label}>{p.label}: {p.score.toFixed(3)}</li>)}</ul>}
+          <dl className="grid grid-cols-[90px_1fr] gap-y-1 font-mono text-[11px]">
+            {([["model", [result.model, result.version].filter(Boolean).join(" ")], ["worker", result.worker], ["request", result.requestId]] as const).filter(([, v]) => v).map(([k, v]) => (
+              <div key={k} className="contents"><dt className="text-muted-foreground">{k}</dt><dd className="break-all">{v}</dd></div>
+            ))}
+          </dl>
+          {result.routing && <RoutingDetails routing={result.routing} />}
+        </div>}
+        <div className="border-t hairline pt-3">
+          <div className="micro mb-2">Ask about this task</div>
+          {detail.updates.length > 0 && <ul className="mb-3 space-y-2" aria-label="Task updates">
+            {detail.updates.map(u => <li key={u.id} className="text-sm"><p className="text-muted-foreground">{u.question}</p><p>{u.answer}</p><p className="micro">{when(u.createdMs)}</p></li>)}
+          </ul>}
+          <div className="mb-2 flex flex-wrap gap-2">
+            {STATUS_QUESTIONS.map(q => <button key={q} type="button" disabled={asking} onClick={() => void ask(q, newId())}
+              className="rounded-[3px] border hairline px-2 py-0.5 text-[12px] text-muted-foreground hover:text-foreground">{q}</button>)}
+          </div>
+          <form className="flex gap-2" onSubmit={e => { e.preventDefault(); if (question.trim()) void ask(question.trim(), questionId); }}>
+            <input aria-label="Question about this task" value={question} maxLength={500} disabled={asking}
+              onChange={e => { setQuestion(e.target.value); setQuestionId(newId()); }} placeholder="Ask for an update"
+              className="min-w-0 flex-1 rounded border hairline bg-transparent p-2 text-sm" />
+            <button type="submit" disabled={asking || !question.trim()} className="rounded-[3px] border border-leaf/60 px-3 text-[13px] text-leaf disabled:opacity-40">{asking ? "…" : "Ask"}</button>
+          </form>
+          {askError && <p role="alert" className="mt-2 text-sm text-destructive">{askError}</p>}
+          <p className="micro mt-2">Answers describe the task's saved status.</p>
+        </div>
+      </div>
+    </Panel>
+  );
+}
