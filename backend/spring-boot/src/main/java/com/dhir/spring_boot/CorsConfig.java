@@ -20,6 +20,11 @@ public class CorsConfig implements WebMvcConfigurer {
 
     @Override
     public void addCorsMappings(CorsRegistry registry) {
+        registry.addMapping("/api/workspace/**")
+                .allowedOrigins(allowedOrigins)
+                .allowedMethods("GET", "POST")
+                .allowedHeaders("Content-Type", "X-Nexus-Workspace")
+                .allowCredentials(true);
         registry.addMapping("/api/**")
                 .allowedOrigins(allowedOrigins)
                 .allowedMethods("GET", "POST")
